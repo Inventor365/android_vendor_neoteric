@@ -93,6 +93,24 @@ $(call inherit-product, vendor/gms/products/gms.mk)
 # Pixel goodies
 $(call inherit-product, vendor/neoteric_prebuilt/pixel/packages.mk)
 
+# Pixel Launcher & Built-in Enhancements (coexists with Neoteric Launcher via YukiVerse Launcher switcher)
+WITH_PIXEL_LAUNCHER ?= true
+ifeq ($(WITH_PIXEL_LAUNCHER),true)
+$(call inherit-product, vendor/pixel/launcher/pixel_launcher.mk)
+
+PRODUCT_PACKAGES += \
+    ple-hook-runtime \
+    PixelLauncherEnhanced
+
+PRODUCT_SYSTEM_PROPERTIES += \
+    persist.sys.neoteric.launcher=0 \
+    persist.sys.neoteric.pixel_launcher_shipped=1
+else
+PRODUCT_SYSTEM_PROPERTIES += \
+    persist.sys.neoteric.launcher=0 \
+    persist.sys.neoteric.pixel_launcher_shipped=0
+endif
+
 # GMS Spoof
 $(call inherit-product, vendor/gms_spoof/config.mk)
 
