@@ -111,6 +111,11 @@ PRODUCT_SYSTEM_PROPERTIES += \
     persist.sys.neoteric.pixel_launcher_shipped=0
 endif
 
+# LMOFreeform & Sidebar
+PRODUCT_PACKAGES += \
+    LMOFreeform \
+    LMOFreeformSidebar
+
 # GMS Spoof
 $(call inherit-product, vendor/gms_spoof/config.mk)
 
