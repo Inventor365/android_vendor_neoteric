@@ -213,10 +213,20 @@ def find_matched_wlan_tag(wlan_manifest_path):
         return None
 
 
+def _has_merge_head(repo_dir):
+    """Returns True if a merge is currently in progress in repo_dir."""
+    return subprocess.run(
+        ["git", "-C", repo_dir, "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0
+
+
 def merge(repo_lst, is_system, branch, wlan_tag=None):
     """ Merges the necessary repos and lists if a repo succeeds or fails """
     failures = []
     successes = []
+    skipped = []
 
     wlan_revisions = {}
     if not is_system:
@@ -265,11 +275,7 @@ def merge(repo_lst, is_system, branch, wlan_tag=None):
             continue
 
         # Abort any stale in-progress merge causing exit code 128
-        has_merge_head = subprocess.run(
-            ["git", "-C", repo_dir, "rev-parse", "-q", "--verify", "MERGE_HEAD"],
-            stderr=subprocess.DEVNULL,
-        ).returncode == 0
-        if has_merge_head:
+        if _has_merge_head(repo_dir):
             print(f"Aborting previous in-progress merge in {repo}...")
             subprocess.run(["git", "-C", repo_dir, "merge", "--abort"], check=False)
 
@@ -279,7 +285,7 @@ def merge(repo_lst, is_system, branch, wlan_tag=None):
             stderr=subprocess.DEVNULL,
         ).returncode == 0:
             print(f"{repo} is already up to date.")
-            successes.append(repo)
+            skipped.append(repo)
             continue
 
         # Only fetch from CLO if commit is missing locally (avoids HTTP 429 & slowness)
@@ -299,20 +305,52 @@ def merge(repo_lst, is_system, branch, wlan_tag=None):
                 continue
 
         try:
-            # Merge the fetched revision into the current branch with a custom message
+            old_head = subprocess.check_output(
+                ["git", "-C", repo_dir, "rev-parse", "HEAD"],
+                text=True,
+            ).strip()
+
+            # Merge without committing first so merges with no diff are not committed or pushed
             if is_wlan and wlan_tag:
                 branch_name = wlan_tag.replace("refs/tags/", "")
             else:
                 branch_name = branch.replace("refs/tags/", "")
             merge_msg = f"Merge tag '{branch_name}' of {remote_url} into HEAD\n{branch_name}"
-            git.cmd.Git().merge(revision, m=merge_msg)
+            git.cmd.Git().merge("--no-commit", revision)
+
+            if _has_merge_head(repo_dir):
+                has_diff = subprocess.run(
+                    ["git", "-C", repo_dir, "diff", "--cached", "--quiet"],
+                    stderr=subprocess.DEVNULL,
+                ).returncode != 0
+                if not has_diff:
+                    print(f"{repo} has no diff after merge, skipping.")
+                    subprocess.run(["git", "-C", repo_dir, "merge", "--abort"], check=False)
+                    skipped.append(repo)
+                    continue
+                git.cmd.Git().commit(m=merge_msg)
+            else:
+                new_head = subprocess.check_output(
+                    ["git", "-C", repo_dir, "rev-parse", "HEAD"],
+                    text=True,
+                ).strip()
+                has_diff = subprocess.run(
+                    ["git", "-C", repo_dir, "diff", "--quiet", old_head, new_head],
+                    stderr=subprocess.DEVNULL,
+                ).returncode != 0
+                if new_head == old_head or not has_diff:
+                    if new_head != old_head:
+                        subprocess.run(["git", "-C", repo_dir, "reset", "--hard", old_head], check=False)
+                    print(f"{repo} has no diff after merge, skipping.")
+                    skipped.append(repo)
+                    continue
 
             successes.append(repo)
         except GitCommandError as git_error:
             print(git_error)
             failures.append(repo)
 
-    REPOS_RESULTS.update({"Successes": successes, "Failures": failures})
+    REPOS_RESULTS.update({"Successes": successes, "Skipped": skipped, "Failures": failures})
 
 
 def merge_manifest(is_system, branch):
@@ -439,12 +477,16 @@ def print_results(branch, wlan_tag=None):
         print("\nThese repos failed to merge, fix manually: ")
         for failure in REPOS_RESULTS["Failures"]:
             print(failure)
+    if REPOS_RESULTS.get("Skipped"):
+        print("\nRepos skipped (already up to date or no diff): ")
+        for skipped in REPOS_RESULTS["Skipped"]:
+            print(skipped)
     if REPOS_RESULTS["Successes"]:
         print("\nRepos that merged successfully: ")
         for success in REPOS_RESULTS["Successes"]:
             print(success)
     print()
-    if not REPOS_RESULTS["Failures"] and REPOS_RESULTS["Successes"]:
+    if not REPOS_RESULTS["Failures"] and (REPOS_RESULTS["Successes"] or REPOS_RESULTS.get("Skipped")):
         msg = branch.replace("refs/tags/", "")
         if wlan_tag:
             msg += f" and {wlan_tag}"
@@ -585,7 +627,12 @@ def main():
             os.chdir(WORKING_DIR)
             print_results(branch, wlan_tag)
             if args.push:
-                if REPOS_RESULTS["Successes"]:  # Push only successful repos
+                manifest_dir = f"{WORKING_DIR}/.repo/manifests"
+                manifest_dirty = bool(subprocess.check_output(
+                    ["git", "-C", manifest_dir, "status", "--porcelain"],
+                    text=True,
+                ).strip())
+                if REPOS_RESULTS["Successes"] or (not REPOS_RESULTS["Failures"] and manifest_dirty):
                     push_successful_repos(REPOS_RESULTS["Successes"], is_system, args.branch_to_merge, wlan_tag)
         else:
             print("No repos to sync")
@@ -599,7 +646,7 @@ def main():
         os.chdir(WORKING_DIR)
         print_results(branch, wlan_tag)
         if args.push:
-            if REPOS_RESULTS["Successes"]:  # Push only successful repos
+            if REPOS_RESULTS["Successes"]:  # Push only actually merged repos
                 push_successful_repos(REPOS_RESULTS["Successes"], is_system, args.branch_to_merge, wlan_tag)
 
 
